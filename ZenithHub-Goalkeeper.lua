@@ -514,11 +514,22 @@ local tweenService = game:GetService("TweenService")
 ---@param properties table
 ---@param parent Instance
 ---@return Instance
+---Create an instance, falling back to a plain Frame when the executor or the
+---client does not know the class (CanvasGroup is the usual casualty), and never
+---letting a single unsupported property bring the whole window down.
 local function create(className, properties, parent)
-	local instance = Instance.new(className)
+	local success, instance = pcall(Instance.new, className)
+
+	if not success or not instance then
+		instance = Instance.new("Frame")
+	end
 
 	for property, value in pairs(properties) do
-		instance[property] = value
+		if not pcall(function()
+			instance[property] = value
+		end) then
+			warn("[Zenith] " .. className .. "." .. tostring(property) .. " is not supported here.")
+		end
 	end
 
 	instance.Parent = parent
@@ -601,13 +612,38 @@ end
 ---@param fileName string
 ---@param encoded string
 ---@return string?
+local function decodeBase64(encoded)
+	local clean = encoded:gsub("%s", "")
+	local decoders = {
+		function() return base64decode(clean) end,
+		function() return crypt and crypt.base64decode(clean) end,
+		function() return crypt.base64.decode(clean) end,
+	}
+
+	for _, decode in ipairs(decoders) do
+		local ok, data = pcall(decode)
+
+		if ok and type(data) == "string" and #data > 0 then
+			return data
+		end
+	end
+
+	return nil
+end
+
 local function loadAsset(fileName, encoded)
-	local success, asset = pcall(function()
-		writefile(fileName, (base64decode or crypt.base64decode)((encoded:gsub("%s", ""))))
+	local ok, asset = pcall(function()
+		local data = decodeBase64(encoded)
+
+		if not data or not writefile then
+			return nil
+		end
+
+		writefile(fileName, data)
 		return getcustomasset(fileName)
 	end)
 
-	return success and asset or nil
+	return ok and asset or nil
 end
 
 ---Create a holder that scales a fixed-pixel design.
@@ -1805,8 +1841,11 @@ local function createWindow(gui)
 			-- Fade the page in when it becomes visible.
 			if active and not page.Visible then
 				page.Visible = true
-				page.GroupTransparency = 1
-				tween(page, 0.2, { GroupTransparency = 0 })
+
+				if page.ClassName == "CanvasGroup" then
+					page.GroupTransparency = 1
+					tween(page, 0.2, { GroupTransparency = 0 })
+				end
 
 				-- Widths and heights are only known once the page is on screen.
 				local built = pageLayouts[tabName]
@@ -1832,6 +1871,8 @@ local function createWindow(gui)
 	end
 
 	for index, tabName in ipairs(TAB_NAMES) do
+		-- CanvasGroup gives the page fade; where it is missing create() falls back
+		-- to a Frame and the fade below is simply skipped.
 		local page = create("CanvasGroup", {
 			Position = UDim2.fromOffset(0, 46),
 			Size = UDim2.new(1, 0, 1, -51),
@@ -2495,11 +2536,15 @@ end
 ---Destroy the interface and disconnect everything.
 function ZenithHub.detach()
 	for _, connection in ipairs(ZenithHub.connections) do
-		connection:Disconnect()
+		pcall(function()
+			connection:Disconnect()
+		end)
 	end
 
 	if ZenithHub.gui then
-		ZenithHub.gui:Destroy()
+		pcall(function()
+			ZenithHub.gui:Destroy()
+		end)
 	end
 
 	if shared.ZenithHub == ZenithHub then
@@ -2514,6 +2559,8 @@ function ZenithHub.init()
 	end
 
 	shared.ZenithHub = ZenithHub
+	-- The two embedded images are decoration: when an executor cannot decode or
+	-- serve them the window simply draws its flat shapes instead.
 	ZenithHub.logoAsset = loadAsset("ZenithHubLogo.png", LOGO_ENCODED)
 	ZenithHub.iconAsset = loadAsset("ZenithHubIcon.png", ICON_ENCODED)
 
@@ -2756,9 +2803,25 @@ end
 
 ---This is called when initialization errors.
 ---@param error string
-local function onInitializeError(error)
-	warn("Failed to initialize.")
-	warn(error)
+---Report a failure with the line of this file it came from.
+---@param errorMessage string
+local function describeFailure(errorMessage)
+	local message = tostring(errorMessage)
+	local line = message:match(":(%d+):")
+
+	if line and type(debug) == "table" and debug.info then
+		local ok, sourceLine = pcall(debug.info, tonumber(line), "s")
+
+		if ok and sourceLine then
+			return message .. "  [in this script, line " .. line .. "]"
+		end
+	end
+
+	return message
+end
+
+local function onInitializeError(errorMessage)
+	warn("[Zenith] the window could not be built: " .. describeFailure(errorMessage))
 	warn(debug.traceback())
 	ZenithHub.detach()
 end
