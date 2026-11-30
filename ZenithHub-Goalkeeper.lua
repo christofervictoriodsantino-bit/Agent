@@ -60,6 +60,7 @@ local ZenithHub = {
 
 -- Constants.
 local TITLE = "Zenith Hub | Ilegal Soccer"
+local BUILD = "build 4"
 local MENU_KEY = Enum.KeyCode.RightShift
 local WINDOW_WIDTH = 720
 local WINDOW_HEIGHT = 460
@@ -2554,8 +2555,12 @@ end
 
 ---Build the interface and hook the input.
 function ZenithHub.init()
+	print("[Zenith] " .. BUILD .. " starting")
+
 	if shared.ZenithHub then
-		shared.ZenithHub.detach()
+		pcall(function()
+			shared.ZenithHub.detach()
+		end)
 	end
 
 	shared.ZenithHub = ZenithHub
@@ -2578,24 +2583,48 @@ function ZenithHub.init()
 	-- keep working whether or not this GUI is the one that owns it.
 	if typeof(shared) == "table" then
 		shared.KaliHub = shared.KaliHub or {
-			values = {},
-			setters = {},
-			defaults = {},
+			values = ZenithHub.values,
+			setters = ZenithHub.setters,
+			defaults = ZenithHub.defaults,
 		}
+
+		-- The feature layer cached these tables when it loaded, so the GUI has to
+		-- write into the very same tables instead of replacing them.
+		ZenithHub.values = shared.KaliHub.values or ZenithHub.values
+		ZenithHub.setters = shared.KaliHub.setters or ZenithHub.setters
+		ZenithHub.defaults = shared.KaliHub.defaults or ZenithHub.defaults
 		shared.KaliHub.values = ZenithHub.values
 		shared.KaliHub.setters = ZenithHub.setters
 		shared.KaliHub.defaults = ZenithHub.defaults
 		shared.KaliHubGui = gui
 	end
 
+	---Run a build step; a failure is remembered but never stops the window.
+	local function step(label, callback)
+		local ok, problem = pcall(callback)
+
+		if not ok then
+			ZenithHub.buildProblem = ZenithHub.buildProblem or (label .. ": " .. tostring(problem))
+			warn("[Zenith] " .. label .. " failed: " .. tostring(problem))
+		end
+
+		return ok, problem
+	end
+
+	print("[Zenith] 1/6 window")
+
 	local window, titleBar = createWindow(gui)
+
+	print("[Zenith] 2/6 pages")
 
 	-- The source owns no keybinds of its own, so the keybind panel only appears
 	-- when a control actually declares a key.
 	local panel = nil
 
 	if #PANEL_ENTRIES > 0 then
-		panel = createPanel(gui)
+		step("keybind panel", function()
+			panel = createPanel(gui)
+		end)
 	end
 	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 
@@ -2793,12 +2822,14 @@ function ZenithHub.init()
 		end
 	end)
 
-	ZenithHub.setupConfigs()
-	loadKeybinds()
+	print("[Zenith] 3/6 keybind panel")
+	step("configs", ZenithHub.setupConfigs)
+	step("keybinds", loadKeybinds)
 	ZenithHub.setVisible(true)
 
 	-- Hand the live table to the features and let them start.
-	ZenithHub.applyDefaults()
+	step("value bridge", ZenithHub.applyDefaults)
+	print("[Zenith] 4/6 ready")
 end
 
 ---This is called when initialization errors.
@@ -2820,9 +2851,40 @@ local function describeFailure(errorMessage)
 	return message
 end
 
+---Draw the failure on screen: an executor output line is easy to miss.
+---@param errorMessage string
+local function showFailure(errorMessage)
+	pcall(function()
+		local holder = Instance.new("ScreenGui")
+		local frame = Instance.new("Frame")
+		local label = Instance.new("TextLabel")
+
+		frame.Size = UDim2.fromOffset(520, 96)
+		frame.Position = UDim2.new(0, 24, 0, 24)
+		frame.BackgroundColor3 = Color3.fromRGB(30, 30, 32)
+		frame.BorderSizePixel = 0
+		frame.Parent = holder
+
+		label.Size = UDim2.new(1, -20, 1, -20)
+		label.Position = UDim2.fromOffset(10, 10)
+		label.BackgroundTransparency = 1
+		label.TextWrapped = true
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		label.TextYAlignment = Enum.TextYAlignment.Top
+		label.Font = Enum.Font.Gotham
+		label.TextSize = 12
+		label.TextColor3 = Color3.fromRGB(252, 252, 252)
+		label.Text = "Zenith Hub (" .. BUILD .. ") could not start:\n" .. tostring(errorMessage)
+		label.Parent = frame
+
+		holder.Parent = (gethui and gethui()) or coreGui
+	end)
+end
+
 local function onInitializeError(errorMessage)
 	warn("[Zenith] the window could not be built: " .. describeFailure(errorMessage))
 	warn(debug.traceback())
+	showFailure(describeFailure(errorMessage))
 	ZenithHub.detach()
 end
 
